@@ -5202,6 +5202,7 @@
           <button class="sv-toptab on" data-svv="servicios">Servicios</button>
           <button class="sv-toptab" data-svv="clases">Clases</button>
           <button class="sv-toptab" data-svv="paquetes">Paquetes</button>
+          <button class="sv-toptab" data-svv="totem">Tótem: claves y compras</button>
           <button class="ctrl-btn" id="svVolver">← Volver a la agenda</button>
         </div>
       </div>
@@ -5223,6 +5224,35 @@
       <!-- Panel: Paquetes -- tipo de servicio todavía no construido (bloque aparte) -->
       <div id="svPanelPaquetes" style="display:none;">
         <div class="cx-empty">Los "Paquetes" de servicios todavía no están disponibles en el panel -- próximamente.</div>
+      </div>
+
+      <!-- Panel: Tótem · claves de profesionales, código técnico y compras por revisar (etapa 0 de producción, 22/23-nov-2026; BLOQUE SOLO AGREGADO, no cambia nada de lo existente).
+           Todo lo valida el servidor (codebase «totem»): adminClavesProfesionales (solo ADMIN) y adminComprasTotem (ADMIN y recepción; «Registrar con lo cobrado» y el interruptor de compras solo ADMIN).
+           Las claves y los códigos nunca se muestran ni se guardan en el navegador. Los recuadros de claves y de código técnico parten ocultos: solo se muestran a ADMIN (ver ttPanelTotem). -->
+      <div id="svPanelTotem" style="display:none;">
+        <div class="cx-panel" id="ttClavesBox" style="display:none;">
+          <h3 style="font-size:15px;margin:0 0 4px;">Claves para confirmar compras de productos</h3>
+          <p class="cx-sub" style="margin:0 0 14px;">En el tótem, el cliente elige sus productos y le paga a su profesional en efectivo, con tarjeta en el POS del profesional o con ambos. El profesional confirma en el tótem, con su clave personal de 4 números, cuánto recibió de cada forma: recién ahí se registra la venta (una sola vez, sin profesional, con comisión $0 y sin propina) y se descuenta el stock. La clave solo sirve para eso y nunca se muestra; si alguien la olvida, asígnale una nueva. En cada tótem solo aparecen los profesionales asignados a la sucursal de ese tótem. Tras varios intentos fallidos, la clave se bloquea unos minutos y se libera sola; si los intentos siguen, queda bloqueada hasta que ADMIN la desbloquee aquí.</p>
+          <div id="ttPausas"></div>
+          <p class="mg-note" id="ttMsg" style="min-height:18px;margin:0 0 6px;"></p>
+          <div id="ttLista"></div>
+        </div>
+        <div class="cx-panel" id="ttTecnicoBox" style="display:none;margin-top:16px;">
+          <h3 style="font-size:15px;margin:0 0 4px;">Código del modo técnico del tótem</h3>
+          <p class="cx-sub" style="margin:0 0 14px;">El tótem pide este código para abrir su modo técnico (configuración del equipo). Tiene de 6 a 12 números, se guarda protegido en el servidor y nunca se muestra: si nadie lo recuerda, asigna uno nuevo. Si el tótem dice que el modo técnico quedó bloqueado por intentos fallidos, puedes desbloquearlo aquí.</p>
+          <p class="mg-note" id="ttMsgTecnico" style="min-height:18px;margin:0 0 6px;"></p>
+          <div id="ttTecnico"></div>
+        </div>
+        <div class="cx-panel" style="margin-top:16px;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 4px;">
+            <h3 style="font-size:15px;margin:0;flex:1 1 auto;">Compras del tótem por revisar</h3>
+            <button class="sv-btn sv-btn-outline" id="ttActualizarCompras">Actualizar</button>
+          </div>
+          <p class="cx-sub" style="margin:0 0 14px;">El profesional ya recibió el pago (en efectivo, con tarjeta en su POS o con ambos) y lo confirmó con su clave, pero la venta no quedó registrada o todavía se está registrando. <b>No vuelvas a cobrar al cliente y no registres la compra en otra pantalla</b>: usa «Reintentar registro», que nunca duplica la venta. Si el reintento no basta (por ejemplo, porque cambió un precio después de cobrar), ADMIN puede usar «Registrar con lo cobrado», con una nota que explique por qué.</p>
+          <div id="ttInterruptor"></div>
+          <p class="mg-note" id="ttMsgCompras" style="min-height:18px;margin:0 0 6px;"></p>
+          <div id="ttCompras"></div>
+        </div>
       </div>
     </div>
 
@@ -13081,6 +13111,592 @@
       document.getElementById('svPanelPaquetes').style.display = btn.dataset.svv === 'paquetes' ? '' : 'none';
     }));
 
+  /* ---------- Tótem: claves, compras por revisar y controles de ADMIN (etapa 0 de producción, 22/23-nov-2026; BLOQUE SOLO AGREGADO) ----------
+   * Portado a mano desde DEV (paso 5) sobre el panel VIVO de producción, sin cambiar ninguna línea existente. Va entero dentro de una función que
+   * se ejecuta sola: no crea nombres globales (no puede chocar con otro script de la página) y, si algo fallara al conectarse, el error queda en
+   * la consola y el resto del panel sigue cargando igual.
+   * - Agrega SU PROPIO listener a las sub-pestañas de «Servicios y precios». El listener de siempre (justo arriba) no se toca: al tocar «Tótem»
+   *   marca la pestaña y oculta Servicios, Clases y Paquetes por su cuenta; este solo muestra u oculta svPanelTotem.
+   * - Todo pasa por Functions del codebase «totem», validadas en el servidor: adminClavesProfesionales (solo ADMIN: claves, pausa del tótem y
+   *   código técnico) y adminComprasTotem (ADMIN y recepción; «Registrar con lo cobrado» y el interruptor de compras solo ADMIN). No lee ni
+   *   escribe Firestore directo, nunca muestra ni guarda claves o códigos, nunca manda precios, montos ni profesional, y no toca ventas,
+   *   comisiones, propinas, liquidaciones, agenda ni productos.
+   * - Solo acciones SEGURAS (condiciones de la dueña: una compra se registra UNA sola vez; una venta del tótem nunca queda con comisión):
+   *     «Reintentar registro»: idempotente (el servidor usa siempre el mismo identificador de operación; si ya estaba registrada, no se duplica);
+   *     «Registrar con lo cobrado» (solo ADMIN, solo compras «por revisar», contrato C1): manda {accion, referencia, nota} con una nota
+   *       OBLIGATORIA de 5 a 300 caracteres; el servidor verifica ADMIN y registra por el camino del tótem con el total cobrado, el mismo
+   *       identificador, sin profesional, comisión $0 y sin propina.
+   *   No hay «Marcar resuelta» con texto libre ni ninguna sugerencia de registrar la compra en la venta de mostrador (allí se puede elegir un
+   *   profesional: daría comisión y podría duplicar la venta y el stock).
+   * - Campos de clave y código: nunca type=password cuando el navegador puede enmascarar con CSS (así no ofrece guardarlos ni generarlos),
+   *   autocomplete="off", marcados para que los gestores de contraseñas los ignoren, y se vacían apenas se leen.
+   * - Datos pintados SIEMPRE con escapeHTML; eventos con addEventListener; un doble clic nunca dispara dos llamadas (candado por acción). */
+  (function ttPanelTotem(){
+    const ACCION_REGISTRAR_COBRADO = 'registrar_con_lo_cobrado';   // contrato C1 (adminComprasTotem): es el ÚNICO nombre que se envía
+    const ACCIONES_COBRADO = [ACCION_REGISTRAR_COBRADO, 'registrarConLoCobrado'];   // nombres con que el servidor puede LISTARLA en `acciones`
+    const NOTA_MIN = 5, NOTA_MAX = 300;          // contrato C1
+    const CLAVE_LARGO = 4;                       // clave del profesional (decisión de la dueña; igual en el servidor)
+    const TECNICO_MIN = 6, TECNICO_MAX = 12;     // contrato C5 (mismos límites en la app y en el servidor)
+    const RE_TOTEM = /^(principal|[a-z0-9][a-z0-9_-]{2,39})$/;
+    const enCurso = new Set();   // acciones en vuelo: 'compra:<referencia>', 'clave:<barberId>', 'pausa:<totemId>', 'tecnico:<totemId>', 'interruptor'
+    let profesionales = [];
+    let compras = [];
+    let pausas = [];
+    let totems = ['principal'];
+    let pimientaOk = null;       // null = el servidor no lo informó
+    let comprasActivas = null;   // null = el servidor no lo informó
+    let seqClaves = 0, seqCompras = 0;   // solo pinta la respuesta de la ÚLTIMA carga (una respuesta tardía nunca pisa otra más nueva)
+    let ultimaCargaMs = 0;
+    const idPro = (x)=> String((x && (x.barberId || x.id)) || '');
+    const sucursal = (x)=> String((x && (x.localNombre || x.localId)) || '').trim();
+    const entero = (v)=> Number.isInteger(v) && v > 0;
+    const nombreTotem = (id)=> id === 'principal' ? 'Tótem principal' : `Tótem ${id}`;
+    const TEXTO_SEGURO = 'El registro desde el tótem no está disponible en este momento. No vuelvas a cobrar al cliente ni registres la compra en otra pantalla: avisa a ADMIN y vuelve a intentarlo más tarde con «Reintentar registro».';
+    const CODIGO_TECNICO = /^(internal|unavailable|unknown|deadline[-_ ]?exceeded|not[-_ ]?found|permission[-_ ]?denied|unauthenticated|failed[-_ ]?precondition|invalid[-_ ]?argument|resource[-_ ]?exhausted|cancelled|aborted)$/i;
+    const MASCARA_CSS = (function(){
+      try{ return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc') === true; }catch(e){ return false; }
+    })();
+    /** ADMIN = la dueña por UID o la ficha REAL de esta sesión con rol ADMIN (misma decisión que las restricciones «solo administración» más
+     *  nuevas del panel; no `userRole`). Solo decide qué se muestra: el servidor vuelve a validarlo en cada llamada. */
+    function esAdmin(){
+      try{ return typeof rcClientes !== 'undefined' && rcClientes.admin() === true; }catch(e){ return false; }
+    }
+    function mensaje(id, texto, error){
+      const el = document.getElementById(id);
+      if(!el) return;
+      el.textContent = texto || '';
+      el.style.color = error ? 'var(--no)' : '';
+    }
+    /** Texto del servidor apto para mostrar. Si alguna versión del servidor sugiriera registrar la compra «a mano» o en la «venta de mostrador»
+     *  (allí se puede elegir un profesional: daría comisión y podría duplicar la venta), se reemplaza por una indicación segura. */
+    function textoSeguro(texto, porDefecto){
+      const t = String(texto == null ? '' : texto).trim();
+      if(!t) return porDefecto || '';
+      if(/mostrador|\ba mano\b|manualmente/i.test(t)) return TEXTO_SEGURO;
+      return t;
+    }
+    /** Mensaje de un error de Functions: el del servidor si es legible; si es solo un código técnico, uno claro. */
+    function textoError(e, porDefecto){
+      const codigo = String((e && e.code) || '').replace(/^functions\//, '');
+      const msg = String((e && e.message) || '').trim();
+      if(!msg || CODIGO_TECNICO.test(msg)){
+        if(codigo === 'not-found') return 'Esta función del tótem todavía no está publicada en este entorno.';
+        if(codigo === 'permission-denied' || codigo === 'unauthenticated') return 'Tu cuenta no tiene permiso para esta acción.';
+        return porDefecto;
+      }
+      return textoSeguro(msg, porDefecto);
+    }
+    /** Ejecuta `fn` solo si no hay otra acción en vuelo con la misma llave (doble clic, repintado o dos botones de la misma fila). */
+    async function conCandado(llave, fn){
+      if(enCurso.has(llave)) return undefined;
+      enCurso.add(llave);
+      try{ return await fn(); }finally{ enCurso.delete(llave); }
+    }
+    const deshabilitado = (llave)=> enCurso.has(llave) ? ' disabled style="opacity:.55;cursor:default;"' : '';   // se nota que está en curso
+    /** Campo para una clave o un código. Con máscara CSS va como texto (el navegador no ofrece guardarlo ni generar uno); sin ella, como
+     *  password sin autocompletar. Nunca lleva valor: se vacía apenas se lee. */
+    function campoSecreto(dato, largo, ayuda, llave){
+      return `<input type="${MASCARA_CSS ? 'text' : 'password'}" class="mg-input" inputmode="numeric" pattern="[0-9]*" maxlength="${largo}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${escapeHTML(ayuda)}" ${dato} style="width:190px;${MASCARA_CSS ? '-webkit-text-security:disc;' : ''}"${enCurso.has(llave) ? ' disabled' : ''}>`;
+    }
+    /** Lee y VACÍA el campo (la clave o el código no quedan escritos en la pantalla). */
+    function leerYVaciar(cont, selector){
+      const input = cont.querySelector(selector);
+      const valor = String((input && input.value) || '').trim();
+      if(input) input.value = '';
+      return valor;
+    }
+    async function cargar(){
+      mensaje('ttMsg', '');
+      mensaje('ttMsgTecnico', '');
+      mensaje('ttMsgCompras', '');
+      const admin = esAdmin();
+      ['ttClavesBox', 'ttTecnicoBox'].forEach(id=>{ const caja = document.getElementById(id); if(caja) caja.style.display = admin ? '' : 'none'; });
+      if(admin) pintarTecnico();
+      await Promise.all([admin ? cargarClaves() : null, cargarCompras()]);
+    }
+    /* ----- Claves de los profesionales y pausa del tótem (solo ADMIN) ----- */
+    async function cargarClaves(){
+      const cont = document.getElementById('ttLista');
+      if(!cont) return;
+      if(!esAdmin()){ cont.textContent = ''; return; }
+      const mio = ++seqClaves;
+      cont.textContent = 'Cargando…';
+      try{
+        const r = await functions.httpsCallable('adminClavesProfesionales')({ accion:'listar' });
+        if(mio !== seqClaves) return;
+        const d = (r && r.data) || {};
+        profesionales = Array.isArray(d.profesionales) ? d.profesionales.filter(x=> x && idPro(x)) : [];
+        pausas = Array.isArray(d.pausas) ? d.pausas.filter(p=> p && p.pausa !== false && typeof p.totemId === 'string') : [];
+        pimientaOk = typeof d.pimientaConfigurada === 'boolean' ? d.pimientaConfigurada : null;
+        const ids = ['principal'].concat(pausas.map(p=> p.totemId), (Array.isArray(d.totems) ? d.totems : []).map(t=> String((t && t.totemId) || t || '')));
+        totems = ids.filter((t, i)=> RE_TOTEM.test(t) && ids.indexOf(t) === i);
+        pintarClaves();
+        pintarPausas();
+        pintarTecnico();
+      }catch(e){
+        if(mio !== seqClaves) return;
+        cont.textContent = '';
+        mensaje('ttMsg', textoError(e, 'No se pudo cargar la lista de profesionales.'), true);
+      }
+    }
+    const bloqueoSoloAdmin = (x)=> x.requiereAdmin === true || x.bloqueoAdmin === true;   // tope diario o bloqueos agotados: no se levanta sola
+    function estadoClave(x){
+      let base;
+      if(!x.tieneClave) base = 'Sin clave';
+      else if(bloqueoSoloAdmin(x)) base = 'Bloqueada hasta que ADMIN la desbloquee (superó el máximo de intentos fallidos)';
+      else if(x.bloqueada) base = entero(x.minutosBloqueo)
+        ? `Bloqueada ${x.minutosBloqueo === 1 ? '1 minuto más' : `${x.minutosBloqueo} minutos más`} por intentos fallidos (se libera sola)`
+        : 'Bloqueada unos minutos por intentos fallidos (se libera sola)';
+      else base = x.activa ? 'Clave activa' : 'Desactivada';
+      if(x.tieneClave && entero(x.fallosHoy)) base += ` · ${x.fallosHoy === 1 ? '1 intento fallido' : `${x.fallosHoy} intentos fallidos`} hoy`;
+      const suc = sucursal(x);
+      // Solo confirman en un tótem los profesionales asignados EXPRESAMENTE a una sucursal válida, y solo en el tótem de esa sucursal.
+      if(x.enTotem === false) return base + (suc ? ` · Sucursal ${suc} no válida o inactiva: no aparece en ningún tótem` : ' · Sin sucursal asignada: no aparece en ningún tótem');
+      return suc ? `${base} · Sucursal ${suc}` : base;
+    }
+    function pintarClaves(){
+      const cont = document.getElementById('ttLista');
+      if(!cont) return;
+      if(!profesionales.length){
+        cont.innerHTML = '<div class="cx-empty">No hay profesionales activos.</div>';
+        return;
+      }
+      cont.innerHTML = profesionales.map((x, i)=>{
+        const llave = 'clave:' + idPro(x);
+        const ocupado = deshabilitado(llave);
+        const soloAdmin = x.tieneClave && bloqueoSoloAdmin(x);
+        const temporal = x.tieneClave && !soloAdmin && x.bloqueada === true;
+        return `
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--border);">
+          <div style="flex:1 1 180px;min-width:0;"><b>${escapeHTML(x.nombre)}</b>
+            <span style="font-size:12px;color:var(--text-low);">· ${escapeHTML(estadoClave(x))}</span></div>
+          ${campoSecreto(`data-tt-clave="${i}"`, CLAVE_LARGO, `Nueva clave (${CLAVE_LARGO} números)`, llave)}
+          <button class="sv-btn sv-btn-solid" data-tt-guardar="${i}"${ocupado}>${x.tieneClave ? 'Cambiar clave' : 'Asignar clave'}</button>
+          ${soloAdmin ? `<button class="sv-btn sv-btn-solid" data-tt-desbloquear="${i}"${ocupado}>Desbloquear</button>` : ''}
+          ${temporal ? `<button class="sv-btn sv-btn-outline" data-tt-desbloquear="${i}"${ocupado}>Desbloquear ahora</button>` : ''}
+          ${x.activa ? `<button class="sv-btn sv-btn-outline" data-tt-desactivar="${i}"${ocupado}>Desactivar</button>` : ''}
+        </div>`;
+      }).join('');
+      cont.querySelectorAll('[data-tt-guardar]').forEach(b=> b.addEventListener('click', ()=>{
+        const i = Number(b.dataset.ttGuardar);
+        const x = profesionales[i];
+        const clave = leerYVaciar(cont, `[data-tt-clave="${i}"]`);
+        if(!x) return;
+        if(!new RegExp(`^\\d{${CLAVE_LARGO}}$`).test(clave)){ mensaje('ttMsg', `La clave debe tener ${CLAVE_LARGO} números.`, true); return; }
+        accionClave(x, { accion:'asignar', barberId:idPro(x), clave },
+          x.tieneClave ? `¿Cambiar la clave de ${x.nombre}? La clave anterior deja de servir de inmediato.` : null,
+          `Clave de ${x.nombre} guardada. Entrégasela en persona solo a ${x.nombre}; no la anotes ni la envíes por mensaje.`);
+      }));
+      cont.querySelectorAll('[data-tt-desbloquear]').forEach(b=> b.addEventListener('click', ()=>{
+        const x = profesionales[Number(b.dataset.ttDesbloquear)];
+        if(!x) return;
+        const condicion = `Hazlo solo si confirmaste con ${x.nombre} que los intentos fallidos fueron suyos; si no fue así, mejor asígnale una clave nueva.`;
+        const pregunta = bloqueoSoloAdmin(x)
+          ? `¿Desbloquear la clave de ${x.nombre}? ${condicion}`
+          : `La clave de ${x.nombre} se libera sola${entero(x.minutosBloqueo) ? ` en ${x.minutosBloqueo} ${x.minutosBloqueo === 1 ? 'minuto' : 'minutos'}` : ' en unos minutos'}. ¿Desbloquearla ahora? Desbloquear reinicia el contador de intentos: ${condicion}`;
+        accionClave(x, { accion:'desbloquear', barberId:idPro(x) }, pregunta, `La clave de ${x.nombre} quedó desbloqueada.`);
+      }));
+      cont.querySelectorAll('[data-tt-desactivar]').forEach(b=> b.addEventListener('click', ()=>{
+        const x = profesionales[Number(b.dataset.ttDesactivar)];
+        if(x) accionClave(x, { accion:'desactivar', barberId:idPro(x) },
+          `¿Desactivar la clave de ${x.nombre}? No podrá confirmar compras en el tótem hasta que le asignes una clave nueva.`,
+          `La clave de ${x.nombre} quedó desactivada.`);
+      }));
+    }
+    /** Acción de adminClavesProfesionales con candado, confirmación opcional y mensaje. Devuelve true si se llamó al servidor. */
+    async function accionAdmin(llave, datos, pregunta, titulo, idMensaje, textoOk, porDefecto, repintar){
+      return conCandado(llave, async ()=>{
+        if(pregunta && !(await mgConfirm(pregunta, { titulo, textoConfirmar:'Confirmar' }))) return false;
+        repintar();   // deshabilita los botones de esa fila mientras el servidor responde
+        try{
+          await functions.httpsCallable('adminClavesProfesionales')(datos);
+          mensaje(idMensaje, textoOk);
+        }catch(e){
+          mensaje(idMensaje, textoError(e, porDefecto), true);
+        }
+        return true;
+      });
+    }
+    async function accionClave(x, datos, pregunta, textoOk){
+      const hecho = await accionAdmin('clave:' + idPro(x), datos, pregunta, 'Claves del tótem', 'ttMsg', textoOk, 'No se pudo guardar.', pintarClaves);
+      if(hecho) await cargarClaves();
+    }
+    /** Pausas de las confirmaciones con clave por tótem (muchos intentos con clave incorrecta). Solo la que pide ADMIN tiene botón. */
+    function pintarPausas(){
+      const cont = document.getElementById('ttPausas');
+      if(!cont) return;
+      const avisoPimienta = pimientaOk === false
+        ? '<div style="font-size:13px;color:var(--no);margin:0 0 10px;">Falta configurar en el servidor la protección de las claves: no se pueden asignar claves ni códigos técnicos y el tótem no puede confirmar compras con clave. Avisa al equipo técnico.</div>'
+        : '';
+      cont.innerHTML = avisoPimienta + pausas.map((p, i)=>{
+        const nombre = escapeHTML(nombreTotem(p.totemId));
+        if(p.requiereAdmin === true){
+          return `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--no);margin:0 0 10px;">
+            <span style="flex:1 1 260px;"><b>${nombre}</b>: las confirmaciones con clave están EN PAUSA hasta que ADMIN las reanude (demasiados intentos con clave incorrecta hoy en ese tótem).</span>
+            ${RE_TOTEM.test(p.totemId) ? `<button class="sv-btn sv-btn-solid" data-tt-reanudar="${i}"${deshabilitado('pausa:' + p.totemId)}>Reanudar confirmaciones</button>` : ''}
+          </div>`;
+        }
+        return `<div style="font-size:13px;margin:0 0 10px;"><b>${nombre}</b>: las confirmaciones con clave están en pausa${entero(p.minutos) ? ` por ${p.minutos} ${p.minutos === 1 ? 'minuto' : 'minutos'} más` : ' unos minutos'} (muchos intentos con clave incorrecta seguidos); se reanudan solas.</div>`;
+      }).join('');
+      cont.querySelectorAll('[data-tt-reanudar]').forEach(b=> b.addEventListener('click', async ()=>{
+        const p = pausas[Number(b.dataset.ttReanudar)];
+        if(!p || p.requiereAdmin !== true || !RE_TOTEM.test(p.totemId)) return;
+        const nombre = nombreTotem(p.totemId);
+        const hecho = await accionAdmin('pausa:' + p.totemId, { accion:'levantarPausa', totemId:p.totemId },
+          `¿Reanudar las confirmaciones con clave en ${nombre}? Se pausaron por demasiados intentos con clave incorrecta hoy. Hazlo solo si sabes qué pasó; si alguien estuvo probando claves, cambia antes las claves de los profesionales afectados.`,
+          'Pausa del tótem', 'ttMsg', `Las confirmaciones con clave de ${nombre} quedaron reanudadas.`, 'No se pudo reanudar.', pintarPausas);
+        if(hecho) await cargarClaves();
+      }));
+    }
+    /* ----- Código del modo técnico de cada tótem (solo ADMIN; nunca se muestra) ----- */
+    function pintarTecnico(){
+      const cont = document.getElementById('ttTecnico');
+      if(!cont) return;
+      cont.innerHTML = totems.map((t, i)=>{
+        const llave = 'tecnico:' + t;
+        const ocupado = deshabilitado(llave);
+        return `
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--border);">
+          <div style="flex:1 1 180px;min-width:0;"><b>${escapeHTML(nombreTotem(t))}</b></div>
+          ${campoSecreto(`data-tt-codigo="${i}"`, TECNICO_MAX, `Código nuevo (${TECNICO_MIN} a ${TECNICO_MAX} números)`, llave)}
+          <button class="sv-btn sv-btn-solid" data-tt-tecnico-guardar="${i}"${ocupado}>Asignar código</button>
+          <button class="sv-btn sv-btn-outline" data-tt-tecnico-desbloquear="${i}"${ocupado}>Desbloquear modo técnico</button>
+        </div>`;
+      }).join('');
+      cont.querySelectorAll('[data-tt-tecnico-guardar]').forEach(b=> b.addEventListener('click', async ()=>{
+        const i = Number(b.dataset.ttTecnicoGuardar);
+        const t = totems[i];
+        const codigo = leerYVaciar(cont, `[data-tt-codigo="${i}"]`);
+        if(!t) return;
+        if(!new RegExp(`^\\d{${TECNICO_MIN},${TECNICO_MAX}}$`).test(codigo)){ mensaje('ttMsgTecnico', `El código técnico debe tener entre ${TECNICO_MIN} y ${TECNICO_MAX} números.`, true); return; }
+        await accionAdmin('tecnico:' + t, { accion:'asignarCodigoTecnico', totemId:t, codigo },
+          `¿Asignar un código técnico nuevo a ${nombreTotem(t)}? Si ya tenía uno, el anterior deja de servir de inmediato.`,
+          'Código técnico', 'ttMsgTecnico',
+          `Código técnico de ${nombreTotem(t)} guardado. Entrégalo en persona solo a quien deba usarlo; no lo anotes ni lo envíes por mensaje.`,
+          'No se pudo guardar el código técnico.', pintarTecnico);
+        pintarTecnico();
+      }));
+      cont.querySelectorAll('[data-tt-tecnico-desbloquear]').forEach(b=> b.addEventListener('click', async ()=>{
+        const t = totems[Number(b.dataset.ttTecnicoDesbloquear)];
+        if(!t) return;
+        await accionAdmin('tecnico:' + t, { accion:'desbloquearTecnico', totemId:t },
+          `¿Desbloquear el modo técnico de ${nombreTotem(t)}? Úsalo solo si el tótem dice que el modo técnico quedó bloqueado y quien se equivocó de código es alguien autorizado; si no, asigna un código nuevo.`,
+          'Código técnico', 'ttMsgTecnico', `El modo técnico de ${nombreTotem(t)} quedó desbloqueado.`, 'No se pudo desbloquear.', pintarTecnico);
+        pintarTecnico();
+      }));
+    }
+    /* ----- Compras del tótem por revisar (ADMIN y recepción) ----- */
+    async function cargarCompras(){
+      const cont = document.getElementById('ttCompras');
+      if(!cont) return;
+      const mio = ++seqCompras;
+      ultimaCargaMs = Date.now();
+      cont.textContent = 'Cargando…';
+      try{
+        const r = await functions.httpsCallable('adminComprasTotem')({ accion:'listar' });
+        if(mio !== seqCompras) return;
+        const d = (r && r.data) || {};
+        compras = Array.isArray(d.compras) ? d.compras.filter(k=> k && typeof k.referencia === 'string' && k.referencia) : [];
+        comprasActivas = typeof d.comprasActivas === 'boolean' ? d.comprasActivas : null;
+        pintarInterruptor();
+        pintarCompras();
+      }catch(e){
+        if(mio !== seqCompras) return;
+        cont.textContent = '';
+        mensaje('ttMsgCompras', textoError(e, 'No se pudo cargar la lista de compras.'), true);
+      }
+    }
+    /** Interruptor de compras del tótem (totemControl/config.comprasActivas): todos ven el estado; solo ADMIN lo cambia. */
+    function pintarInterruptor(){
+      const cont = document.getElementById('ttInterruptor');
+      if(!cont) return;
+      if(comprasActivas === null){ cont.innerHTML = ''; return; }
+      const admin = esAdmin();
+      const ocupado = deshabilitado('interruptor');
+      cont.innerHTML = comprasActivas
+        ? `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;margin:0 0 10px;"><span style="flex:1 1 260px;">Compras de productos en el tótem: <b>habilitadas</b>.</span>${admin ? `<button class="sv-btn sv-btn-outline" data-tt-interruptor="pausar"${ocupado}>Pausar compras</button>` : ''}</div>`
+        : `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--no);margin:0 0 10px;"><span style="flex:1 1 260px;">Compras de productos en el tótem: <b>PAUSADAS por ADMIN</b>. El tótem no acepta compras nuevas.</span>${admin ? `<button class="sv-btn sv-btn-solid" data-tt-interruptor="reanudar"${ocupado}>Reanudar compras</button>` : ''}</div>`;
+      cont.querySelectorAll('[data-tt-interruptor]').forEach(b=> b.addEventListener('click', async ()=>{
+        if(!esAdmin()) return;
+        const pausar = b.dataset.ttInterruptor === 'pausar';
+        const hecho = await conCandado('interruptor', async ()=>{
+          const ok = await mgConfirm(pausar
+            ? '¿Pausar las compras de productos en el tótem? Desde ahora el tótem no acepta compras nuevas (al cliente le dice que compre en recepción). Si un profesional confirma con su clave una compra que ya estaba en curso, queda en esta lista para «Reintentar registro». No cambia ninguna venta ya registrada.'
+            : '¿Reanudar las compras de productos en el tótem? El tótem vuelve a aceptar compras nuevas, siempre que el resto de su configuración en el servidor esté lista.',
+            { titulo:'Compras del tótem', textoConfirmar: pausar ? 'Pausar compras' : 'Reanudar compras' });
+          if(!ok) return false;
+          pintarInterruptor();
+          try{
+            await functions.httpsCallable('adminComprasTotem')({ accion: pausar ? 'pausarCompras' : 'reanudarCompras' });
+            mensaje('ttMsgCompras', pausar ? 'Compras del tótem pausadas.' : 'Compras del tótem reanudadas.');
+          }catch(e){
+            mensaje('ttMsgCompras', textoError(e, pausar ? 'No se pudieron pausar las compras.' : 'No se pudieron reanudar las compras.'), true);
+          }
+          return true;
+        });
+        if(hecho) await cargarCompras();
+      }));
+    }
+    /** «Efectivo $5.000 + Tarjeta en el POS del profesional $4.990», a partir de pagos {efectivo, tarjeta} que guardó el servidor. */
+    function textoPagos(k){
+      const p = k && k.pagos;
+      if(!p || !(entero(p.efectivo) || entero(p.tarjeta))) return '';
+      return [entero(p.efectivo) ? `Efectivo ${formatCLP(p.efectivo)}` : '', entero(p.tarjeta) ? `Tarjeta en el POS del profesional ${formatCLP(p.tarjeta)}` : '']
+        .filter(Boolean).join(' + ');
+    }
+    /** Quién recibió el pago. El servidor junta nombre y forma de pago en un solo texto («Ana · recibió Efectivo $…»): si `pagos` viene
+     *  aparte, aquí se deja solo el nombre para no repetir la forma de pago. */
+    function quienRecibio(k){
+      const c = k && k.confirmadoPor;
+      if(c && typeof c === 'object') return String(c.nombre || '');
+      const t = String(c || '');
+      return textoPagos(k) ? t.split(' · recibió ')[0] : t;
+    }
+    /** ¿Qué botones SEGUROS se ofrecen para la compra `k`? Si el servidor manda `acciones` (las que permite para esa compra y ese rol), solo
+     *  esas; si no (servidor anterior), la regla local. «resolver» (cerrar sin venta) NUNCA se ofrece aquí aunque el servidor lo permita. */
+    function botonesCompra(k, admin){
+      const acc = Array.isArray(k.acciones) ? k.acciones : null;
+      return {
+        reintentar: acc ? acc.indexOf('reintentar') >= 0 : (k.estado === 'pagado_revisar' || k.estado === 'registrando'),
+        cobrado: admin && k.estado === 'pagado_revisar' && (acc ? acc.some(a=> ACCIONES_COBRADO.indexOf(a) >= 0) : true),
+      };
+    }
+    function estadoCompra(k){
+      if(k.estado === 'registrando') return 'Registrándose: es posible que la venta ya haya quedado registrada. «Reintentar registro» lo comprueba y nunca la duplica.';
+      if(k.estado === 'pagado_revisar') return 'Por revisar: la venta no quedó registrada.';
+      return String(k.estado || '');
+    }
+    function fecha(ms){
+      return Number.isFinite(ms) && ms > 0
+        ? new Date(ms).toLocaleString('es-CL', { timeZone:'America/Santiago', day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' })
+        : '';
+    }
+    function pintarCompras(){
+      const cont = document.getElementById('ttCompras');
+      if(!cont) return;
+      if(!compras.length){
+        cont.innerHTML = '<div class="cx-empty">No hay compras del tótem por revisar.</div>';
+        return;
+      }
+      const admin = esAdmin();
+      const sinAccion = admin
+        ? 'No hay una acción segura para esta compra en el panel: requiere revisión técnica. No la registres en otra pantalla ni vuelvas a cobrar al cliente; queda en esta lista mientras tanto.'
+        : 'Esta compra no se puede registrar desde el panel. No la registres en otra pantalla ni vuelvas a cobrar al cliente: queda en esta lista hasta que ADMIN la revise.';
+      cont.innerHTML = compras.map((k, i)=>{
+        const ocupado = deshabilitado('compra:' + k.referencia);
+        const pagos = textoPagos(k);
+        const suc = sucursal(k);
+        const bt = botonesCompra(k, admin);
+        const productos = (Array.isArray(k.productos) ? k.productos : []).filter(p=> p && typeof p === 'object').map(p=>
+          `${escapeHTML(String(p.qty))} × ${escapeHTML(p.nombre)}${Number.isInteger(p.precio) && p.precio >= 0 ? ` (${escapeHTML(formatCLP(p.precio))} c/u)` : ''}`).join(' · ');
+        return `
+        <div style="padding:12px 0;border-top:1px solid var(--border);">
+          <div><b>Código ${escapeHTML(k.codigo)}</b> · ${escapeHTML(formatCLP(Number(k.total) || 0))}
+            <span style="font-size:12px;color:var(--text-low);">· ${escapeHTML(fecha(k.fechaMs))} · Sucursal ${escapeHTML(suc || 'sin dato')}</span></div>
+          <div style="font-size:13px;margin:4px 0;">Recibió el pago: <b>${escapeHTML(quienRecibio(k) || '—')}</b>${pagos ? ` · ${escapeHTML(pagos)}` : ''}</div>
+          <div style="font-size:13px;margin:4px 0;">${productos}</div>
+          <div style="font-size:12px;margin:4px 0;">${escapeHTML(estadoCompra(k))}</div>
+          ${k.motivo ? `<div style="font-size:12px;color:var(--text-low);margin-bottom:6px;">Motivo: ${escapeHTML(textoSeguro(k.motivo))}</div>` : ''}
+          ${bt.reintentar || bt.cobrado ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            ${bt.reintentar ? `<button class="sv-btn sv-btn-solid" data-tt-reintentar="${i}"${ocupado}>Reintentar registro</button>` : ''}
+            ${bt.cobrado ? `<button class="sv-btn sv-btn-outline" data-tt-cobrado="${i}"${ocupado}>Registrar con lo cobrado</button>` : ''}
+          </div>` : `<div style="font-size:12px;font-weight:600;">${escapeHTML(sinAccion)}</div>`}
+        </div>`;
+      }).join('');
+      cont.querySelectorAll('[data-tt-reintentar]').forEach(b=> b.addEventListener('click', ()=>{
+        const k = compras[Number(b.dataset.ttReintentar)];
+        if(k && botonesCompra(k, esAdmin()).reintentar) accionCompra(k, { accion:'reintentar', referencia:k.referencia }, 'No se pudo reintentar el registro.');
+      }));
+      cont.querySelectorAll('[data-tt-cobrado]').forEach(b=> b.addEventListener('click', ()=>{
+        const k = compras[Number(b.dataset.ttCobrado)];
+        if(k && botonesCompra(k, esAdmin()).cobrado) registrarConLoCobrado(k);
+      }));
+    }
+    /** Nota de «Registrar con lo cobrado» (contrato C1): obligatoria, de 5 a 300 caracteres, limpia como la deja el servidor, y nunca
+     *  «a mano / manual / en el mostrador» (el servidor también la rechaza). */
+    function validarNota(texto){
+      const n = String(texto == null ? '' : texto).replace(/[\u0000-\u001f\u007f-\u009f<>]/g, ' ').replace(/\s+/g, ' ').trim();
+      if(n.length < NOTA_MIN) return { error:`Escribe una nota de al menos ${NOTA_MIN} caracteres que explique por qué se registra con lo cobrado. No se registró nada.` };
+      if(n.length > NOTA_MAX) return { error:`La nota no puede pasar de ${NOTA_MAX} caracteres. No se registró nada.` };
+      if(/\b(a mano|manual(mente)?|mostrador)\b/i.test(n)) return { error:'La nota no puede hablar de registrar la compra manualmente ni en otra pantalla: este registro lo hace el tótem. Escríbela de otra forma. No se registró nada.' };
+      return { nota:n };
+    }
+    async function registrarConLoCobrado(k){
+      const pagos = textoPagos(k);
+      const hecho = await conCandado('compra:' + k.referencia, async ()=>{
+        const escrito = await mgPrompt(
+          `Se registrará UNA venta del tótem (compra ${k.codigo}) por el total cobrado, ${formatCLP(Number(k.total) || 0)}${pagos ? ` (${pagos})` : ''}, aunque el precio de algún producto haya cambiado después de cobrar. Queda sin profesional, con comisión $0 y sin propina. Si faltaba stock, se descuenta lo que haya y el faltante queda anotado. Si la venta ya estaba registrada, no se duplica. Para continuar, escribe por qué la registras así (de ${NOTA_MIN} a ${NOTA_MAX} caracteres): queda en la auditoría con tu usuario.`,
+          '', { titulo:'Registrar con lo cobrado' });
+        if(escrito === null || escrito === undefined) return false;   // canceló: no se llama a nada
+        const v = validarNota(escrito);
+        if(v.error){ mensaje('ttMsgCompras', v.error, true); return false; }
+        pintarCompras();   // deshabilita los botones de esa compra mientras el servidor responde
+        await enviarAccionCompra(k, { accion:ACCION_REGISTRAR_COBRADO, referencia:k.referencia, nota:v.nota }, 'No se pudo registrar con lo cobrado.');
+        return true;
+      });
+      if(hecho) await cargarCompras();
+    }
+    async function accionCompra(k, datos, porDefecto){
+      const hecho = await conCandado('compra:' + k.referencia, async ()=>{
+        pintarCompras();   // deshabilita los botones de esa compra mientras el servidor responde
+        await enviarAccionCompra(k, datos, porDefecto);
+        return true;
+      });
+      if(hecho) await cargarCompras();
+    }
+    async function enviarAccionCompra(k, datos, porDefecto){
+      const cobrado = datos.accion === ACCION_REGISTRAR_COBRADO;
+      try{
+        const r = await functions.httpsCallable('adminComprasTotem')(datos);
+        const d = (r && r.data) || {};
+        if(d.ok === true || d.estado === 'aprobado' || d.estado === 'pagado'){
+          const falto = d.faltante === true || (Array.isArray(d.faltante) && d.faltante.length > 0);
+          mensaje('ttMsgCompras', `Venta ${k.codigo} registrada (una sola vez), sin profesional, con comisión $0 y sin propina.${falto ? ' Faltaba stock de algún producto: se descontó lo que había y el faltante quedó anotado.' : ''}`);
+        }else if(d.estado === 'pendiente'){
+          mensaje('ttMsgCompras', `La venta ${k.codigo} sigue registrándose. Vuelve a intentarlo en un momento: nunca se duplica.`, true);
+        }else{
+          const siguiente = cobrado ? 'queda en esta lista para revisión técnica'
+            : (esAdmin() ? 'si la compra ofrece «Registrar con lo cobrado», puedes usarlo con una nota' : 'avisa a ADMIN');
+          mensaje('ttMsgCompras', textoSeguro(d.mensaje || d.motivo, `La venta ${k.codigo} todavía no se pudo registrar. No vuelvas a cobrar al cliente ni la registres en otra pantalla; ${siguiente}.`), true);
+        }
+      }catch(e){
+        mensaje('ttMsgCompras', `${textoError(e, porDefecto)} No vuelvas a cobrar al cliente. Actualiza la lista antes de volver a intentarlo: el registro nunca se duplica.`, true);
+      }
+    }
+    /** ¿Se está viendo la sub-pestaña Tótem de «Servicios y precios»? */
+    function totemVisible(){
+      const vista = document.getElementById('vistaServicios');
+      const panel = document.getElementById('svPanelTotem');
+      return !!vista && !!panel && vista.style.display !== 'none' && panel.style.display !== 'none';
+    }
+    // Conexión con la página (al final, cuando todo lo de arriba ya existe). Si fallara, el panel sigue cargando igual.
+    try{
+      document.querySelectorAll('#vistaServicios [data-svv]').forEach(btn=>
+        btn.addEventListener('click', ()=>{
+          const panel = document.getElementById('svPanelTotem');
+          if(panel) panel.style.display = btn.dataset.svv === 'totem' ? '' : 'none';
+          if(btn.dataset.svv === 'totem') cargar();
+        }));
+      const actualizar = document.getElementById('ttActualizarCompras');
+      if(actualizar) actualizar.addEventListener('click', ()=>{ cargar(); });
+      // Al volver a «Servicios y precios» con la sub-pestaña Tótem abierta, se recarga todo (mostrarVistaServicios no toca las sub-pestañas).
+      const vista = document.getElementById('vistaServicios');
+      if(vista && typeof MutationObserver === 'function'){
+        let visibleAntes = vista.style.display !== 'none';
+        new MutationObserver(()=>{
+          const visible = vista.style.display !== 'none';
+          if(visible && !visibleAntes && totemVisible()) cargar();
+          visibleAntes = visible;
+        }).observe(vista, { attributes:true, attributeFilter:['style'] });
+      }
+      // Al volver a esta pestaña del navegador, se recargan las compras (como máximo una vez cada 30 segundos).
+      if(typeof document.addEventListener === 'function'){
+        document.addEventListener('visibilitychange', ()=>{
+          if(document.visibilityState === 'visible' && totemVisible() && Date.now() - ultimaCargaMs > 30000) cargarCompras();
+        });
+      }
+    }catch(e){
+      console.error('Tótem (panel): no se pudo conectar la pestaña.', e);
+    }
+  })();
+  /* ---------- Resumen de Ventas: filtro «Origen» (etapa 0, 23-nov-2026; BLOQUE SOLO AGREGADO) ----------
+   * Pedido de la dueña: identificar y filtrar las ventas hechas en el tótem SIN crear un método de pago «Tótem»: el método sigue siendo el de
+   * siempre (efectivo, débito, crédito) y el origen es solo una marca de la venta. Las ventas del tótem siguen sumándose normalmente a los
+   * ingresos totales: los KPIs, las donas y la línea NO se tocan; este filtro solo oculta filas de la TABLA y recalcula su «Total general».
+   * No cambia ninguna línea del panel ni de la función del Resumen: reconoce la venta del tótem por su identificador propio
+   * (el botón «Ver» de cada fila trae data-saleid, y las ventas del tótem empiezan con «venta-tot~»). Además marca «Origen: Tótem» en la fila
+   * y, para ADMIN, el botón «eliminar» de esas filas ANULA la venta con la MISMA función de siempre (eliminarVentaFacturada), pero pidiendo primero el
+   * MOTIVO (obligatorio para las ventas del tótem; el servidor lo exige) y la palabra ELIMINAR. La anulación es solo contable: NO devuelve dinero al
+   * cliente (si pagó, la devolución se decide aparte); el stock vuelve una sola vez, el contador mensual del profesional baja y queda registrado quién,
+   * cuándo y por qué. Una venta ya anulada no se anula dos veces (el servidor lo reconoce).
+   * Va dentro de una función que se ejecuta sola (sin nombres globales) y si falla algo solo queda el error en la consola. */
+  (function ttFiltroOrigenResumen(){
+    try{
+      const PREFIJO = 'venta-tot~';
+      let modo = 'todas';   // 'todas' | 'totem' | 'otras'
+      const tbody = document.getElementById('rvTablaBody');
+      const cabecera = document.querySelector('.rv-tabla-head');
+      const total = document.getElementById('rvTotalGeneral');
+      if(!tbody || !cabecera || !total) return;
+      const pesos = (n)=> '$' + Math.round(n).toLocaleString('es-CL');
+      const aNumero = (txt)=> Number(String(txt || '').replace(/[^0-9-]/g, '')) || 0;
+      let aplicando = false;
+      function aplicar(){
+        if(aplicando) return;
+        aplicando = true;
+        try{
+          let suma = 0, visibles = 0;
+          tbody.querySelectorAll('tr').forEach(tr=>{
+            const ver = tr.querySelector('.rv-ver');
+            if(!ver) return;   // fila de aviso («No hay ventas…»)
+            const esTotem = String(ver.dataset.saleid || '').startsWith(PREFIJO);
+            if(esTotem){
+              const cliente = tr.children[4];
+              if(cliente && !cliente.querySelector('.tt-origen')){
+                const marca = document.createElement('span');
+                marca.className = 'tt-origen';
+                marca.style.cssText = 'display:block;font-size:11px;color:var(--text-low);';
+                marca.textContent = 'Origen: Tótem';
+                cliente.appendChild(marca);
+              }
+            }
+            const oculta = (modo === 'totem' && !esTotem) || (modo === 'otras' && esTotem);
+            tr.style.display = oculta ? 'none' : '';
+            if(!oculta){ visibles++; suma += aNumero(tr.children[10] && tr.children[10].textContent); }
+          });
+          if(modo !== 'todas' && visibles > 0) total.innerHTML = 'Total general (' + (modo === 'totem' ? 'solo tótem' : 'sin tótem') + '): <b>' + pesos(suma) + '</b>';
+        } finally { aplicando = false; }
+      }
+      // Anular una venta del tótem: un solo oyente en la tabla (en la fase de captura) que se adelanta al del botón de siempre y pide el motivo.
+      let anulando = false;
+      async function anularVentaTotem(saleId, tr){
+        if(anulando || userRole !== 'ADMIN' || typeof rvRangoMostrado === 'undefined' || !rvRangoMostrado) return;
+        anulando = true;
+        try{
+          const celdas = tr ? tr.children : [];
+          const quien = String((celdas[4] && celdas[4].textContent) || '').replace('Origen: Tótem', '').trim() || 'sin nombre';
+          const total = String((celdas[10] && celdas[10].textContent) || '').trim();
+          const preguntar = (typeof mgPrompt === 'function') ? mgPrompt : (m)=> Promise.resolve(window.prompt(m));
+          const motivo = await preguntar('Vas a ANULAR la venta del tótem «' + quien + '» por ' + total + '.\n\nEscribe el MOTIVO (obligatorio, mínimo 5 letras). Quedará registrado con tu nombre.\nEsto NO devuelve dinero al cliente: si pagó, la devolución se decide aparte. El producto vuelve al inventario una sola vez.');
+          if(motivo === null || motivo === undefined) return;
+          if(String(motivo).trim().length < 5) return showToast('No se anuló: escribe el motivo (mínimo 5 letras)');
+          const palabra = await preguntar('Para confirmar escribe la palabra ELIMINAR');
+          if(String(palabra || '').trim() !== 'ELIMINAR') return showToast('No se anuló: debes escribir ELIMINAR');
+          const r = await functions.httpsCallable('eliminarVentaFacturada')({ saleId, desde: rvRangoMostrado.desde, hasta: rvRangoMostrado.hasta, confirmacion: 'ELIMINAR', motivo: String(motivo).trim() });
+          showToast(r.data && r.data.yaEstabaEliminada ? 'Esa venta ya estaba anulada' : 'Venta del tótem anulada. El inventario se devolvió una vez; no se devolvió dinero.');
+          if(typeof rvCargar === 'function') await rvCargar();
+        }catch(e){
+          showToast('No se pudo anular: ' + ((e && e.message) || e));
+        }finally{ anulando = false; }
+      }
+      tbody.addEventListener('click', (ev)=>{
+        const btn = ev.target && ev.target.closest ? ev.target.closest('.rv-del') : null;
+        if(!btn || btn.disabled) return;
+        const saleId = String(btn.dataset.saleid || '');
+        if(!saleId.startsWith(PREFIJO)) return;   // las demás ventas siguen con su flujo de siempre
+        ev.stopPropagation();   // el oyente del botón de siempre NO corre para ventas del tótem: aquí se pide el motivo
+        anularVentaTotem(saleId, btn.closest('tr'));
+      }, true);
+      const caja = document.createElement('select');
+      caja.id = 'ttOrigenResumen';
+      caja.className = 'rv-chip-select';
+      caja.title = 'Filtrar la tabla por origen de la venta (los totales de arriba no cambian)';
+      caja.innerHTML = '<option value="todas">Origen: todas</option><option value="totem">Origen: tótem</option><option value="otras">Origen: sin tótem</option>';
+      caja.addEventListener('change', ()=>{
+        modo = caja.value;
+        // Volver a pintar la tabla con su propio código (recupera «Total general» original) y luego aplicar el filtro.
+        const activa = document.querySelector('.rv-tabs .rv-tab.on');
+        if(activa) activa.click(); else aplicar();
+        aplicar();
+      });
+      const pestanas = cabecera.querySelector('.rv-tabs');
+      if(pestanas) pestanas.insertAdjacentElement('afterend', caja); else cabecera.appendChild(caja);
+      if(typeof MutationObserver === 'function') new MutationObserver(aplicar).observe(tbody, { childList:true });
+      aplicar();
+    }catch(e){
+      console.error('Tótem (panel): no se pudo agregar el filtro de origen del Resumen.', e);
+    }
+  })();
   /* ---------- Profesionales: página completa (calco de AgendaPro) ----------
    * Antes vivía como pestaña "Equipo" dentro del modal Configuración. */
   async function mostrarVistaProfesionales(){
