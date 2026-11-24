@@ -5202,6 +5202,7 @@
           <button class="sv-toptab on" data-svv="servicios">Servicios</button>
           <button class="sv-toptab" data-svv="clases">Clases</button>
           <button class="sv-toptab" data-svv="paquetes">Paquetes</button>
+          <button class="sv-toptab" data-svv="extras" id="ttTabExtras" style="display:none;">Servicios extras tótem</button>
           <button class="sv-toptab" data-svv="totem">Tótem: claves y compras</button>
           <button class="ctrl-btn" id="svVolver">← Volver a la agenda</button>
         </div>
@@ -5224,6 +5225,26 @@
       <!-- Panel: Paquetes -- tipo de servicio todavía no construido (bloque aparte) -->
       <div id="svPanelPaquetes" style="display:none;">
         <div class="cx-empty">Los "Paquetes" de servicios todavía no están disponibles en el panel -- próximamente.</div>
+      </div>
+
+      <!-- Panel: Servicios extras tótem (24-nov-2026; BLOQUE SOLO AGREGADO, portado de la pestaña «Extras del tótem» de DEV; no cambia nada de lo existente).
+           SOLO ADMIN: la pestaña y este panel parten ocultos y solo se muestran a ADMIN (ver ttServiciosExtras); el servidor lo vuelve a validar en
+           adminServiciosExtra (codebase «totem»). Catálogo PROPIO (colección serviciosExtra), separado de Servicios: no aparece en la página de reservas,
+           en MAX ni al crear reservas. Nunca se borran: para quitarlos del tótem se desactivan. -->
+      <div id="ttPanelExtras" style="display:none;">
+        <div class="cx-panel">
+          <h3 style="font-size:15px;margin:0 0 4px;">Servicios extras tótem</h3>
+          <p class="cx-sub" style="margin:0 0 14px;">Servicios que el cliente puede añadir a su reserva desde el tótem (por ejemplo, Cejas $1.000). Se cobran junto con la reserva y suman a la venta del profesional.</p>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px;">
+            <div class="cx-f" style="flex:2 1 220px;min-width:0;"><label>Nombre</label><input type="text" class="mg-input" id="ttSxNombre" maxlength="60" autocomplete="off" placeholder="Ej.: Perfilado de cejas" style="width:100%;"></div>
+            <div class="cx-f" style="flex:1 1 120px;min-width:0;"><label>Precio (CLP)</label><input type="number" class="mg-input" id="ttSxPrecio" min="100" max="5000000" step="1" placeholder="1000" style="width:100%;"></div>
+            <button class="sv-btn sv-btn-solid" id="ttSxGuardar">Agregar</button>
+            <button class="sv-btn sv-btn-outline" id="ttSxCancelar" style="display:none;">Cancelar</button>
+          </div>
+          <p class="mg-note" style="margin:0 0 6px;">Para quitar un servicio extra del tótem, desactívalo (nunca se borra). Máximo 30 servicios extras.</p>
+          <p class="mg-note" id="ttSxMsg" style="min-height:18px;margin:0 0 6px;"></p>
+          <div id="ttSxLista"></div>
+        </div>
       </div>
 
       <!-- Panel: Tótem · claves de profesionales, código técnico y compras por revisar (etapa 0 de producción, 22/23-nov-2026; BLOQUE SOLO AGREGADO, no cambia nada de lo existente).
@@ -13597,6 +13618,195 @@
       }
     }catch(e){
       console.error('Tótem (panel): no se pudo conectar la pestaña.', e);
+    }
+  })();
+  /* ---------- Servicios extras tótem (24-nov-2026; BLOQUE SOLO AGREGADO) ----------
+   * Portado desde la pestaña «Extras del tótem» de DEV (19-nov-2026) sobre el panel VIVO de producción, sin cambiar ninguna línea existente.
+   * Va entero dentro de una función que se ejecuta sola (sin nombres globales); si algo fallara al conectarse, el error queda en la consola y el
+   * resto del panel sigue cargando igual.
+   * - Catálogo PROPIO de servicios extras del tótem (colección serviciosExtra, separada de Servicios). Todo pasa por la Function
+   *   adminServiciosExtra del codebase «totem» ({accion:'listar'} y {accion:'guardar', id?, nombre, precio, activo}), validada en el servidor
+   *   (solo ADMIN). No lee ni escribe Firestore directo y no toca Servicios, productos, reservas, agenda, pagos, comisiones ni propinas.
+   *   Nunca borra: para quitar un servicio extra del tótem se desactiva.
+   * - SOLO ADMIN: la pestaña «Servicios extras tótem» parte oculta y solo se muestra a ADMIN (userRole === 'ADMIN' Y la ficha real de la sesión,
+   *   rcClientes.admin(), igual que el bloque del tótem de arriba). Recepción y profesionales (BARBER) no la ven.
+   * - Agrega SU PROPIO listener a las sub-pestañas de «Servicios y precios». El listener de siempre no se toca: al tocar esta pestaña marca la
+   *   pestaña y oculta Servicios, Clases y Paquetes por su cuenta (y el del tótem oculta svPanelTotem); este solo muestra u oculta ttPanelExtras.
+   * - Datos pintados SIEMPRE con escapeHTML y precios con formatCLP; eventos con addEventListener; un doble clic nunca dispara dos llamadas. */
+  (function ttServiciosExtras(){
+    const NOMBRE_MIN = 2, NOMBRE_MAX = 60, PRECIO_MIN = 100, PRECIO_MAX = 5000000, MAX_SERVICIOS = 30;   // mismo contrato que el servidor
+    const CODIGO_TECNICO = /^(internal|unavailable|unknown|deadline[-_ ]?exceeded|not[-_ ]?found|permission[-_ ]?denied|unauthenticated|failed[-_ ]?precondition|invalid[-_ ]?argument|resource[-_ ]?exhausted|cancelled|aborted)$/i;
+    const enCurso = new Set();   // acciones en vuelo: 'guardar', 'activar:<id>'
+    let datos = [];
+    let editandoId = null;
+    let seq = 0;                 // solo pinta la respuesta de la ÚLTIMA carga
+    const $ = (id)=> document.getElementById(id);
+    /** ADMIN = userRole 'ADMIN' y la ficha REAL de esta sesión (o la dueña por UID) según rcClientes.admin(). Solo decide qué se muestra:
+     *  el servidor vuelve a validarlo en cada llamada. Ante cualquier duda, NO es administración (cierra por defecto). */
+    function esAdmin(){
+      try{ return userRole === 'ADMIN' && typeof rcClientes !== 'undefined' && rcClientes.admin() === true; }catch(e){ return false; }
+    }
+    /** Mensaje bajo el formulario; si es un error, también se avisa con el toast del panel. */
+    function mensaje(texto, error){
+      const el = $('ttSxMsg');
+      if(el){
+        el.textContent = texto || '';
+        el.style.color = error ? 'var(--no)' : '';
+      }
+      if(error && texto){ try{ showToast(texto); }catch(e){} }
+    }
+    /** Mensaje de un error de Functions: el del servidor si es legible; si es solo un código técnico, uno claro. */
+    function textoError(e, porDefecto){
+      const codigo = String((e && e.code) || '').replace(/^functions\//, '');
+      const msg = String((e && e.message) || '').trim();
+      if(!msg || CODIGO_TECNICO.test(msg)){
+        if(codigo === 'not-found') return 'Esta función del tótem todavía no está publicada en este entorno.';
+        if(codigo === 'permission-denied' || codigo === 'unauthenticated') return 'Tu cuenta no tiene permiso para esta acción.';
+        return porDefecto;
+      }
+      return msg;
+    }
+    function limpiar(){
+      editandoId = null;
+      const nombre = $('ttSxNombre'), precio = $('ttSxPrecio'), guardar = $('ttSxGuardar'), cancelar = $('ttSxCancelar');
+      if(nombre) nombre.value = '';
+      if(precio) precio.value = '';
+      if(guardar) guardar.textContent = 'Agregar';
+      if(cancelar) cancelar.style.display = 'none';
+    }
+    async function cargar(){
+      const cont = $('ttSxLista');
+      if(!cont) return;
+      if(!esAdmin()){ cont.textContent = ''; return; }
+      const mio = ++seq;
+      cont.textContent = 'Cargando…';
+      try{
+        const r = await functions.httpsCallable('adminServiciosExtra')({ accion:'listar' });
+        if(mio !== seq) return;
+        const d = (r && r.data) || {};
+        datos = Array.isArray(d.servicios) ? d.servicios.filter(x=> x && typeof x.id === 'string' && x.id) : [];
+        pintar();
+      }catch(e){
+        if(mio !== seq) return;
+        cont.textContent = '';
+        mensaje(textoError(e, 'No se pudo cargar la lista de servicios extras.'), true);
+      }
+    }
+    function pintar(){
+      const cont = $('ttSxLista');
+      if(!cont) return;
+      if(!datos.length){
+        cont.innerHTML = '<div class="cx-empty">Aún no hay servicios extras. Agrega el primero arriba.</div>';
+        return;
+      }
+      cont.innerHTML = datos.map((x, i)=> `
+      <div style="display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--border);${x.activo === true ? '' : 'opacity:.55;'}">
+        <div style="flex:1;min-width:0;"><b>${escapeHTML(x.nombre)}</b> · ${escapeHTML(formatCLP(Number(x.precio) || 0))}
+          <span style="font-size:12px;color:var(--muted, #777);">· ${x.activo === true ? 'Activo en el tótem' : 'Desactivado'}</span></div>
+        <button class="sv-btn sv-btn-outline" data-sx-editar="${i}">Editar</button>
+        <button class="sv-btn sv-btn-outline" data-sx-activar="${i}">${x.activo === true ? 'Desactivar' : 'Activar'}</button>
+      </div>`).join('');
+      cont.querySelectorAll('[data-sx-editar]').forEach(b=> b.addEventListener('click', ()=>{
+        const x = datos[Number(b.dataset.sxEditar)];
+        if(!x) return;
+        editandoId = x.id;
+        $('ttSxNombre').value = String(x.nombre ?? '');
+        $('ttSxPrecio').value = String(x.precio ?? '');
+        $('ttSxGuardar').textContent = 'Guardar cambios';
+        $('ttSxCancelar').style.display = '';
+        mensaje('');
+      }));
+      cont.querySelectorAll('[data-sx-activar]').forEach(b=> b.addEventListener('click', async ()=>{
+        const x = datos[Number(b.dataset.sxActivar)];
+        if(!x) return;
+        const llave = 'activar:' + x.id;
+        if(enCurso.has(llave)) return;
+        enCurso.add(llave);
+        b.disabled = true;
+        const activar = x.activo !== true;
+        try{
+          await functions.httpsCallable('adminServiciosExtra')({ accion:'guardar', id:x.id, nombre:String(x.nombre ?? ''), precio:Number(x.precio), activo:activar });
+          mensaje(activar ? 'Activado: ya se ofrece en el tótem.' : 'Desactivado: ya no se ofrece en el tótem.');
+          await cargar();
+        }catch(e){
+          b.disabled = false;
+          mensaje(textoError(e, 'No se pudo guardar.'), true);
+        }finally{
+          enCurso.delete(llave);
+        }
+      }));
+    }
+    async function guardar(){
+      if(enCurso.has('guardar')) return;
+      if(!esAdmin()){ mensaje('Solo ADMIN puede modificar los servicios extras del tótem.', true); return; }
+      const nombre = String($('ttSxNombre').value || '').trim();
+      const precio = Number($('ttSxPrecio').value);
+      if(nombre.length < NOMBRE_MIN || nombre.length > NOMBRE_MAX){ mensaje(`Escribe el nombre del servicio extra (de ${NOMBRE_MIN} a ${NOMBRE_MAX} caracteres).`, true); return; }
+      if(!Number.isInteger(precio) || precio < PRECIO_MIN || precio > PRECIO_MAX){ mensaje(`Escribe el precio en pesos (número entero, desde ${formatCLP(PRECIO_MIN)} hasta ${formatCLP(PRECIO_MAX)}).`, true); return; }
+      if(!editandoId && datos.length >= MAX_SERVICIOS){ mensaje(`Ya hay ${MAX_SERVICIOS} servicios extras (el máximo). Edita o desactiva uno existente.`, true); return; }
+      const btn = $('ttSxGuardar');
+      enCurso.add('guardar');
+      btn.disabled = true;
+      try{
+        const actual = editandoId ? datos.find(x=> x.id === editandoId) : null;
+        await functions.httpsCallable('adminServiciosExtra')({
+          accion:'guardar', ...(editandoId ? { id:editandoId } : {}), nombre, precio, activo: actual ? actual.activo === true : true,
+        });
+        mensaje(editandoId ? 'Cambios guardados.' : 'Servicio extra agregado: ya se ofrece en el tótem.');
+        limpiar();
+        await cargar();
+      }catch(e){
+        mensaje(textoError(e, 'No se pudo guardar.'), true);
+      }finally{
+        enCurso.delete('guardar');
+        btn.disabled = false;
+      }
+    }
+    /** Muestra la pestaña solo a ADMIN. Si no es ADMIN y la pestaña quedó marcada, oculta el panel y vuelve a «Servicios». */
+    function sincronizar(){
+      const admin = esAdmin();
+      const tab = $('ttTabExtras');
+      if(tab) tab.style.display = admin ? '' : 'none';
+      if(admin) return;
+      const panel = $('ttPanelExtras');
+      if(panel) panel.style.display = 'none';
+      if(tab && tab.classList && tab.classList.contains('on')){
+        const servicios = Array.from(document.querySelectorAll('#vistaServicios [data-svv]')).find(b=> b.dataset.svv === 'servicios');
+        if(servicios) servicios.click();
+      }
+    }
+    // Conexión con la página (al final, cuando todo lo de arriba ya existe). Si fallara, el panel sigue cargando igual.
+    try{
+      sincronizar();
+      document.querySelectorAll('#vistaServicios [data-svv]').forEach(btn=>
+        btn.addEventListener('click', ()=>{
+          const extras = btn.dataset.svv === 'extras';
+          const ver = extras && esAdmin();
+          const panel = $('ttPanelExtras');
+          if(panel) panel.style.display = ver ? '' : 'none';
+          if(ver){ mensaje(''); cargar(); }
+          else if(extras) sincronizar();
+        }));
+      const btnGuardar = $('ttSxGuardar');
+      if(btnGuardar) btnGuardar.addEventListener('click', ()=>{ guardar(); });
+      const btnCancelar = $('ttSxCancelar');
+      if(btnCancelar) btnCancelar.addEventListener('click', ()=>{ limpiar(); mensaje(''); });
+      // Cada vez que se abre «Servicios y precios» se revisa el rol (se conoce después de iniciar sesión) y, si esta pestaña estaba abierta, se recarga.
+      const vista = $('vistaServicios');
+      if(vista && typeof MutationObserver === 'function'){
+        let visibleAntes = vista.style.display !== 'none';
+        new MutationObserver(()=>{
+          const visible = vista.style.display !== 'none';
+          if(visible && !visibleAntes){
+            sincronizar();
+            const panel = $('ttPanelExtras');
+            if(esAdmin() && panel && panel.style.display !== 'none') cargar();
+          }
+          visibleAntes = visible;
+        }).observe(vista, { attributes:true, attributeFilter:['style'] });
+      }
+    }catch(e){
+      console.error('Servicios extras tótem (panel): no se pudo conectar la pestaña.', e);
     }
   })();
   /* ---------- Resumen de Ventas: filtro «Origen» (etapa 0, 23-nov-2026; BLOQUE SOLO AGREGADO) ----------
