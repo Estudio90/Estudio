@@ -14718,10 +14718,60 @@
         p.classList.toggle('active', p.dataset.pane === t.dataset.tab));
     }));
 
+  /** Orden manual de un servicio DENTRO de su categoría (campo nuevo "orden" en services/{id} -- mismo patrón que
+   *  serviceCategories.orden). Sin el campo vale 0; con sort estable por índice original de desempate, el orden visual
+   *  no cambia para nadie hasta que ADMIN mueva un servicio por primera vez. Solo cambia esto: diseño, disponibilidad,
+   *  precios, pagos, comisiones y datos de profesionales quedan intactos. */
+  function svcOrden(s){ const n = Number(s && s.orden); return Number.isFinite(n) ? n : 0; }
+  /** Servicios de una categoría (o sin categoría si catId es falsy) en su orden visual actual -- MISMA agrupación
+   *  que pintarConfigServicios, para que el índice que usa moverServicioOrden sea siempre el que el admin ve en pantalla. */
+  function svcServiciosDeGrupo(catId){
+    return cfgServicios
+      .map((s, i)=> ({ s, i }))
+      .filter(({s})=> catId ? s.categoryId === catId : !s.categoryId)
+      .sort((a,b)=> svcOrden(a.s) - svcOrden(b.s) || a.i - b.i)
+      .map(({s})=> s);
+  }
+  /** Solo ADMIN reordena servicios -- misma decisión que el resto de controles "solo administración" del panel (rol de
+   *  la ficha REAL de la sesión, rcClientes.admin(), no `userRole`). RECEPTION (que sí puede abrir esta página) y
+   *  BARBER (que no la ve) nunca ven estas flechas. */
+  function svcPuedeOrdenar(){
+    try{ return typeof rcClientes !== 'undefined' && rcClientes.admin() === true; }catch(e){ return false; }
+  }
+  /** Sube/baja un servicio dentro de SU categoría -- mismo patrón de intercambio que moverCategoriaServicio, a nivel
+   *  de servicio. Normaliza TODO el grupo a su posición visual actual (0,1,2,…) en la misma escritura: necesario la
+   *  primera vez que se usa, porque ningún servicio existente tiene "orden" todavía (sin esto, dos servicios sin el
+   *  campo podrían "empatar" y el intercambio no movería nada en pantalla). Nunca toca price/minutes/active/barberIds
+   *  ni ningún otro campo del servicio. */
+  async function moverServicioOrden(id, dir){
+    if(!svcPuedeOrdenar()) return;
+    const s = cfgServicios.find(x=> x.id === id);
+    if(!s) return;
+    const grupo = svcServiciosDeGrupo(s.categoryId || null);
+    const i = grupo.findIndex(x=> x.id === id);
+    const j = i + dir;
+    if(i < 0 || j < 0 || j >= grupo.length) return;
+    const destino = grupo.map((x,k)=> k);
+    destino[i] = j; destino[j] = i;
+    try{
+      const batch = db.batch();
+      grupo.forEach((x,k)=>{ if(svcOrden(x) !== destino[k]) batch.update(db.collection('services').doc(x.id), { orden: destino[k] }); });
+      await batch.commit();
+      pintarConfigServicios();
+    }catch(e){ showToast('No se pudo reordenar: ' + e.message); }
+  }
+
   function filaServicioHTML(s){
     const catNombre = s.categoryId ? (cfgCategorias.find(c=> c.id === s.categoryId)?.name || '') : '';
     return `
       <div class="sv-row ${s.active ? '' : 'off'}" data-id="${escapeHTML(s.id)}">
+        ${svcPuedeOrdenar() ? `
+        <div class="svc-orden-wrap" style="display:flex;flex-direction:column;gap:2px;flex-shrink:0;">
+          <button type="button" data-svc-subir="${escapeHTML(s.id)}" title="Subir servicio"
+            style="width:26px;height:22px;border-radius:6px;border:1px solid var(--border-strong,#ccc);background:#fff;cursor:pointer;font-size:12px;line-height:1;padding:0;">↑</button>
+          <button type="button" data-svc-bajar="${escapeHTML(s.id)}" title="Bajar servicio"
+            style="width:26px;height:22px;border-radius:6px;border:1px solid var(--border-strong,#ccc);background:#fff;cursor:pointer;font-size:12px;line-height:1;padding:0;">↓</button>
+        </div>` : ''}
         <div class="svc-thumb" data-foto="${escapeHTML(s.id)}" title="Subir foto principal del servicio"
              style="width:48px;height:48px;border-radius:10px;cursor:pointer;background-color:#eee;flex-shrink:0;
                background-size:cover;background-position:center;display:flex;align-items:center;justify-content:center;font-size:16px;
@@ -14805,9 +14855,9 @@
     }
 
     const grupos = cfgCategorias.map(cat=> ({
-      cat, items: cfgServicios.filter(s=> s.categoryId === cat.id),
+      cat, items: svcServiciosDeGrupo(cat.id),
     }));
-    const sinCategoria = cfgServicios.filter(s=> !s.categoryId);
+    const sinCategoria = svcServiciosDeGrupo(null);
     if(sinCategoria.length || !cfgCategorias.length) grupos.push({ cat: null, items: sinCategoria });
 
     cont.innerHTML = grupos.map(g=> `
@@ -14855,6 +14905,10 @@
       b.addEventListener('click', ()=> moverCategoriaServicio(b.dataset.catSubir, -1)));
     cont.querySelectorAll('[data-cat-bajar]').forEach(b=>
       b.addEventListener('click', ()=> moverCategoriaServicio(b.dataset.catBajar, 1)));
+    cont.querySelectorAll('[data-svc-subir]').forEach(b=>
+      b.addEventListener('click', ()=> moverServicioOrden(b.dataset.svcSubir, -1)));
+    cont.querySelectorAll('[data-svc-bajar]').forEach(b=>
+      b.addEventListener('click', ()=> moverServicioOrden(b.dataset.svcBajar, 1)));
     cont.querySelectorAll('[data-cat-renombrar]').forEach(b=>
       b.addEventListener('click', ()=> renombrarCategoriaServicio(b.dataset.catRenombrar)));
     cont.querySelectorAll('[data-cat-eliminar]').forEach(b=>

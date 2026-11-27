@@ -10140,6 +10140,10 @@
     return /ondulaci[oó]n/i.test(s.name) ? 'Ondulaciones permanentes' : 'Servicios';
   }
 
+  /** Orden manual del panel ("Servicios y precios" -- flechas ↑/↓, solo ADMIN): mismo campo "orden" de services/{id}.
+   *  Sin el campo vale 0; con sort estable el orden visual no cambia hasta que la dueña reordene por primera vez. */
+  function ordenServicio(s){ const n = Number(s && s.orden); return Number.isFinite(n) ? n : 0; }
+
   // Categorías que el cliente cerró manualmente (por defecto todas empiezan cerradas, como un catálogo).
   let rvCatsCerradas = null;
 
@@ -10249,6 +10253,8 @@
       if(!agrupadas.has(cat)) agrupadas.set(cat, []);
       agrupadas.get(cat).push(s);
     });
+    // dentro de cada categoría: orden manual del panel (campo "orden"); sin cambios para quien no lo use (sort estable, mismo orden de siempre)
+    agrupadas.forEach(arr=> arr.sort((a,b)=> ordenServicio(a) - ordenServicio(b)));
 
     cont.innerHTML = [...agrupadas.entries()].map(([cat, servicios])=>{
       // si el cliente está buscando, mostramos los resultados abiertos de una
