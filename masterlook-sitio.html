@@ -8318,6 +8318,34 @@
     return Promise.all([promesa, new Promise(r => setTimeout(r, ms))]).then(([v]) => v);
   }
 
+  /** (30-nov) Espera, bajo el loader, a que la carga del catálogo termine (listo o error), hasta [ms].
+   *  En una conexión normal el catálogo ya está listo y no agrega espera; en una lenta evita pintar el
+   *  paso 1 a medias. Si ni así alcanza, el paso 1 muestra «Cargando los profesionales…» y
+   *  rsxRepintarSiAbierto() lo completa cuando llega. */
+  function rsxEsperarCatalogo(ms){
+    return new Promise(ok=>{
+      const t0 = Date.now();
+      (function mirar(){
+        if(catalogoEstado !== 'cargando' || Date.now() - t0 >= ms) return ok();
+        setTimeout(mirar, 150);
+      })();
+    });
+  }
+
+  /** (30-nov) El modal de cambio de hora pinta los profesionales desde el catálogo: si está abierto en
+   *  el paso 1 cuando el catálogo llega (o tras «Reintentar»), se repinta solo -- antes quedaba «No hay
+   *  profesionales disponibles» para siempre si el modal se abría con el catálogo a medio cargar (el
+   *  enlace del correo oculta el resto del sitio, así que el cliente no tenía ninguna salida). Si recién
+   *  ahora quedó elegido el profesional de la reserva, también se cargan sus horas. */
+  function rsxRepintarSiAbierto(){
+    const modal = document.getElementById('rescheduleModal');
+    const paso1 = document.getElementById('rsxPaso1');
+    if(!modal || !modal.classList.contains('open') || !paso1 || paso1.style.display === 'none') return;
+    const teniaBarbero = !!rsEstado.barberId;
+    rsxPintarProfesionales();
+    if(!teniaBarbero && rsEstado.barberId) rsxCargarHoras(rsFechaSel);
+  }
+
   function abrirCambioHora(bookingId, servicio){
     rsEstado = { bookingId, token:null, startMin:null, barberName:null, barberId:null };
     rsReservaInvitado = null;
@@ -8409,6 +8437,11 @@
       // primer intento fallido deje el loader colgado.
     }
 
+    // (30-nov) En una conexión normal el catálogo ya está listo (0 ms); en una lenta se espera un
+    // momento bajo el MISMO loader para que el paso 1 aparezca completo. Más allá del tope, el paso 1
+    // muestra «Cargando los profesionales…» y se completa solo (rsxRepintarSiAbierto).
+    await rsxEsperarCatalogo(2500);
+
     rsxMostrar('rsxPaso1');
     rsxPintarDias();
     rsxPintarProfesionales();
@@ -8466,6 +8499,11 @@
   function rsxPintarProfesionales(){
     const cont = document.getElementById('rsxPros');
     if(!cont) return;
+    // (30-nov) Si el catálogo aún no llegó (o falló y está en reintento), NUNCA decir «No hay
+    // profesionales»: se muestra «Cargando los profesionales…» o el error con su botón «Reintentar»
+    // (estadoCatalogoHTML, el mismo del resto del sitio), y rsxRepintarSiAbierto() completa la lista
+    // sola apenas el catálogo llega -- sin cerrar ni recargar la página.
+    if(catalogoEstado !== 'listo'){ cont.innerHTML = estadoCatalogoHTML('profesionales'); return; }
     const reserva = reservaActualParaCambio();
     const pros = reserva ? rsxProfesionalesElegibles(reserva) : [];
     // Por defecto queda el profesional que la reserva YA tiene (por id). Si ya no puede atenderla, NO se
@@ -11931,6 +11969,7 @@
     pintarDias();
     pintarPortada();
     aplicarProfesionalDeEnlace();
+    rsxRepintarSiAbierto();   // (30-nov) el modal de cambio de hora, si está abierto, también se repinta
   }
   async function loadCatalog(){
     catalogoEstado = 'cargando';
