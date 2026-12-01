@@ -5203,6 +5203,7 @@
           <button class="sv-toptab" data-svv="clases">Clases</button>
           <button class="sv-toptab" data-svv="paquetes">Paquetes</button>
           <button class="sv-toptab" data-svv="extras" id="ttTabExtras" style="display:none;">Servicios extras tótem</button>
+          <button class="sv-toptab" data-svv="movidas" id="ttTabMov" style="display:none;">Citas movidas (tótem)</button>
           <button class="sv-toptab" data-svv="totem">Tótem: claves y compras</button>
           <button class="ctrl-btn" id="svVolver">← Volver a la agenda</button>
         </div>
@@ -5244,6 +5245,31 @@
           <p class="mg-note" style="margin:0 0 6px;">Para quitar un servicio extra del tótem, desactívalo (nunca se borra). Máximo 30 servicios extras.</p>
           <p class="mg-note" id="ttSxMsg" style="min-height:18px;margin:0 0 6px;"></p>
           <div id="ttSxLista"></div>
+        </div>
+      </div>
+
+      <!-- Panel: Citas movidas desde el tótem (30-nov-2026; BLOQUE SOLO AGREGADO, no cambia nada de lo existente).
+           SOLO ADMIN: la pestaña y este panel parten ocultos y solo se muestran a ADMIN (ver ttCitasMovidas); el servidor lo vuelve a validar en
+           adminMovimientosCitaTotem (codebase «totem»). Solo lectura: quién movió cada cita desde la agenda del tótem, cuándo y de qué hora a cuál.
+           Sin teléfonos, correos, montos ni claves. -->
+      <div id="ttPanelMov" style="display:none;">
+        <div class="cx-panel">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div style="min-width:0;flex:1 1 320px;">
+              <h3 style="font-size:15px;margin:0 0 4px;">Citas movidas desde el tótem</h3>
+              <p class="cx-sub" style="margin:0 0 14px;">Cada intento de mover la cita de un cliente desde la agenda del tótem queda aquí: quién lo hizo (con su propia clave), cuándo, de qué hora a cuál y si se movió o falló (y por qué). Los más recientes primero.</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select class="mg-input" id="ttMovFiltro" style="width:auto;" aria-label="Filtrar por resultado">
+                <option value="todos">Todos los intentos</option>
+                <option value="exitoso">Solo citas movidas</option>
+                <option value="fallido">Solo intentos fallidos</option>
+              </select>
+              <button class="sv-btn sv-btn-outline" id="ttMovActualizar" type="button">Actualizar</button>
+            </div>
+          </div>
+          <p class="mg-note" id="ttMovMsg" style="min-height:18px;margin:0 0 6px;"></p>
+          <div id="ttMovLista"></div>
         </div>
       </div>
 
@@ -13807,6 +13833,139 @@
       }
     }catch(e){
       console.error('Servicios extras tótem (panel): no se pudo conectar la pestaña.', e);
+    }
+  })();
+  /* ---------- Citas movidas desde el tótem (30-nov-2026; BLOQUE SOLO AGREGADO) ----------
+   * Pedido de la dueña: una sección interna que diga QUIÉN movió cada cita desde la agenda del tótem. Solo lectura: llama a la Function
+   * adminMovimientosCitaTotem del codebase «totem» (solo ADMIN, validado en el servidor) y pinta la lista; no lee ni escribe Firestore directo
+   * y no toca reservas, agenda, pagos, comisiones ni propinas. Va entero dentro de una función que se ejecuta sola (sin nombres globales): si algo
+   * fallara al conectarse, el error queda en la consola y el resto del panel sigue cargando igual.
+   * - SOLO ADMIN: la pestaña parte oculta y solo se muestra a ADMIN (userRole === 'ADMIN' Y la ficha real de la sesión, rcClientes.admin()).
+   * - Agrega SU PROPIO listener a las sub-pestañas de «Servicios y precios»; los de siempre no se tocan (ocultan sus paneles por su cuenta).
+   * - Datos pintados SIEMPRE con escapeHTML; eventos con addEventListener; un doble clic no dispara dos cargas. */
+  (function ttCitasMovidas(){
+    const CODIGO_TECNICO = /^(internal|unavailable|unknown|deadline[-_ ]?exceeded|not[-_ ]?found|permission[-_ ]?denied|unauthenticated|failed[-_ ]?precondition|invalid[-_ ]?argument|resource[-_ ]?exhausted)$/i;
+    let seq = 0;   // solo pinta la respuesta de la ÚLTIMA carga
+    let filas = [];
+    const $ = (id)=> document.getElementById(id);
+    function esAdmin(){
+      try{ return userRole === 'ADMIN' && typeof rcClientes !== 'undefined' && rcClientes.admin() === true; }catch(e){ return false; }
+    }
+    function mensaje(texto, error){
+      const el = $('ttMovMsg');
+      if(el){ el.textContent = texto || ''; el.style.color = error ? 'var(--no)' : ''; }
+      if(error && texto){ try{ showToast(texto); }catch(e){} }
+    }
+    function textoError(e, porDefecto){
+      const codigo = String((e && e.code) || '').replace(/^functions\//, '');
+      const msg = String((e && e.message) || '').trim();
+      if(!msg || CODIGO_TECNICO.test(msg)){
+        if(codigo === 'not-found') return 'Esta función del tótem todavía no está publicada en este entorno.';
+        if(codigo === 'permission-denied' || codigo === 'unauthenticated') return 'Tu cuenta no tiene permiso para ver esto.';
+        return porDefecto;
+      }
+      return msg;
+    }
+    const hhmm = (min)=> String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0');
+    function fechaCorta(iso){
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+      return m ? m[3] + '-' + m[2] : '';
+    }
+    function cuandoTexto(ms){
+      if(!(ms > 0)) return '';
+      try{
+        return new Intl.DateTimeFormat('es-CL', { timeZone:'America/Santiago', day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23' }).format(new Date(ms));
+      }catch(e){ return ''; }
+    }
+    function pintar(){
+      const cont = $('ttMovLista');
+      if(!cont) return;
+      const filtro = ($('ttMovFiltro') && $('ttMovFiltro').value) || 'todos';
+      const lista = filas.filter((f)=> filtro === 'todos' || (filtro === 'exitoso' ? f.resultado === 'exitoso' : f.resultado !== 'exitoso'));
+      if(!lista.length){
+        cont.innerHTML = '<div class="cx-empty">' + (filas.length ? 'No hay registros con ese filtro.' : 'Todavía no se ha intentado mover ninguna cita desde el tótem.') + '</div>';
+        return;
+      }
+      const etiqueta = (f)=> f.resultado === 'exitoso'
+        ? '<span style="color:#1e7b4f;font-weight:700;">✓ Movida</span>'
+        : '<span style="color:#b3261e;font-weight:700;">✗ ' + (f.resultado === 'sin_confirmar' ? 'Sin confirmar' : 'Intento fallido') + '</span>'
+          + (f.motivo ? '<div style="font-size:12px;color:#57565f;">' + escapeHTML(String(f.motivo)) + '</div>' : '');
+      const num = (v)=> Number.isFinite(Number(v)) ? Number(v) : 0;
+      cont.innerHTML = '<div style="overflow-x:auto;"><table class="cx-table" style="width:100%;border-collapse:collapse;">'
+        + '<thead><tr><th style="text-align:left;padding:8px;">Cuándo</th><th style="text-align:left;padding:8px;">Resultado</th><th style="text-align:left;padding:8px;">Quién lo hizo</th><th style="text-align:left;padding:8px;">Cliente</th>'
+        + '<th style="text-align:left;padding:8px;">Profesional de la cita</th><th style="text-align:left;padding:8px;">Servicio</th><th style="text-align:left;padding:8px;">Cita del día</th><th style="text-align:left;padding:8px;">Cambio de hora</th></tr></thead><tbody>'
+        + lista.map((f)=> '<tr style="border-top:1px solid var(--border);' + (f.resultado === 'exitoso' ? '' : 'background:#fff7f6;') + '">'
+          + '<td style="padding:8px;white-space:nowrap;">' + escapeHTML(cuandoTexto(num(f.cuando))) + '</td>'
+          + '<td style="padding:8px;">' + etiqueta(f) + '</td>'
+          + '<td style="padding:8px;"><b>' + escapeHTML(String(f.movidoPor || '—')) + '</b></td>'
+          + '<td style="padding:8px;">' + escapeHTML(String(f.cliente || '')) + '</td>'
+          + '<td style="padding:8px;">' + escapeHTML(String(f.profesional || '')) + '</td>'
+          + '<td style="padding:8px;">' + escapeHTML(String(f.servicio || '')) + '</td>'
+          + '<td style="padding:8px;white-space:nowrap;">' + escapeHTML(fechaCorta(f.fecha)) + '</td>'
+          + '<td style="padding:8px;white-space:nowrap;">' + escapeHTML(hhmm(num(f.deMin))) + ' → <b>' + escapeHTML(hhmm(num(f.aMin))) + '</b>' + (f.resultado === 'exitoso' ? '' : ' <span style="font-size:12px;color:#57565f;">(no se movió)</span>') + '</td>'
+          + '</tr>').join('')
+        + '</tbody></table></div>';
+    }
+    async function cargar(){
+      const cont = $('ttMovLista');
+      if(!cont) return;
+      if(!esAdmin()){ cont.textContent = ''; return; }
+      const mio = ++seq;
+      cont.textContent = 'Cargando…';
+      try{
+        const r = await functions.httpsCallable('adminMovimientosCitaTotem')({});
+        if(mio !== seq) return;
+        const d = (r && r.data) || {};
+        filas = Array.isArray(d.movimientos) ? d.movimientos.filter((x)=> x && typeof x.id === 'string') : [];
+        pintar();
+      }catch(e){
+        if(mio !== seq) return;
+        cont.textContent = '';
+        mensaje(textoError(e, 'No se pudo cargar la lista de citas movidas.'), true);
+      }
+    }
+    /** Muestra la pestaña solo a ADMIN. Si no es ADMIN y quedó marcada, oculta el panel y vuelve a «Servicios». */
+    function sincronizar(){
+      const admin = esAdmin();
+      const tab = $('ttTabMov');
+      if(tab) tab.style.display = admin ? '' : 'none';
+      if(admin) return;
+      const panel = $('ttPanelMov');
+      if(panel) panel.style.display = 'none';
+      if(tab && tab.classList && tab.classList.contains('on')){
+        const servicios = Array.from(document.querySelectorAll('#vistaServicios [data-svv]')).find(b=> b.dataset.svv === 'servicios');
+        if(servicios) servicios.click();
+      }
+    }
+    try{
+      sincronizar();
+      document.querySelectorAll('#vistaServicios [data-svv]').forEach(btn=>
+        btn.addEventListener('click', ()=>{
+          const ver = btn.dataset.svv === 'movidas' && esAdmin();
+          const panel = $('ttPanelMov');
+          if(panel) panel.style.display = ver ? '' : 'none';
+          if(ver){ mensaje(''); cargar(); }
+          else if(btn.dataset.svv === 'movidas') sincronizar();
+        }));
+      const actualizar = $('ttMovActualizar');
+      if(actualizar) actualizar.addEventListener('click', ()=>{ mensaje(''); cargar(); });
+      const filtro = $('ttMovFiltro');
+      if(filtro) filtro.addEventListener('change', pintar);
+      const vista = $('vistaServicios');
+      if(vista && typeof MutationObserver === 'function'){
+        let visibleAntes = vista.style.display !== 'none';
+        new MutationObserver(()=>{
+          const visible = vista.style.display !== 'none';
+          if(visible && !visibleAntes){
+            sincronizar();
+            const panel = $('ttPanelMov');
+            if(esAdmin() && panel && panel.style.display !== 'none') cargar();
+          }
+          visibleAntes = visible;
+        }).observe(vista, { attributes:true, attributeFilter:['style'] });
+      }
+    }catch(e){
+      console.error('Citas movidas (panel): no se pudo conectar la pestaña.', e);
     }
   })();
   /* ---------- Resumen de Ventas: filtro «Origen» (etapa 0, 23-nov-2026; BLOQUE SOLO AGREGADO) ----------
